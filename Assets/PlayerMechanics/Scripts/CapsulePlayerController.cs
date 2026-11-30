@@ -298,44 +298,45 @@ namespace Eindwerk.PlayerMechanics
                 && !PointerOverInterface(mouse.position.ReadValue()))
                 CaptureCursor();
 
-            bool inputAllowed = CursorCaptured && Application.isFocused;
+            if (!CursorCaptured || !Application.isFocused)
+            {
+                // Het menu stopt de invoer. Zwaartekracht en de opgebouwde surfsnelheid lopen door.
+                if (!surfEnabled)
+                    horizontalVelocity = Vector3.zero;
+                SimulateMovement(Vector2.zero, false, false, false, Time.deltaTime);
+                return;
+            }
+
             Vector2 movement = Vector2.zero;
             bool sprint = false;
             bool crouchRequested = false;
             bool jumpRequested = false;
-            if (inputAllowed)
+            if (keyboard != null)
             {
-                if (keyboard != null)
-                {
-                    movement.x += Axis(keyboard.dKey.isPressed || keyboard.rightArrowKey.isPressed,
-                        keyboard.aKey.isPressed || keyboard.leftArrowKey.isPressed);
-                    movement.y += Axis(keyboard.wKey.isPressed || keyboard.upArrowKey.isPressed,
-                        keyboard.sKey.isPressed || keyboard.downArrowKey.isPressed);
-                    sprint = keyboard.leftShiftKey.isPressed || keyboard.rightShiftKey.isPressed;
-                    crouchRequested = keyboard.leftCtrlKey.isPressed || keyboard.cKey.isPressed;
-                    if (surfEnabled ? keyboard.spaceKey.isPressed : keyboard.spaceKey.wasPressedThisFrame)
-                        jumpRequested = true;
-                    if (keyboard.vKey.wasPressedThisFrame)
-                        ToggleView();
-                    if (keyboard.rKey.wasPressedThisFrame)
-                        Warp(spawnPosition, spawnRotation);
-                }
-                if (gamepad != null)
-                {
-                    movement += gamepad.leftStick.ReadValue();
-                    sprint |= gamepad.leftStickButton.isPressed;
-                    crouchRequested |= gamepad.rightStickButton.isPressed;
-                    if (surfEnabled ? gamepad.buttonSouth.isPressed : gamepad.buttonSouth.wasPressedThisFrame)
-                        jumpRequested = true;
-                    if (gamepad.rightShoulder.wasPressedThisFrame)
-                        ToggleView();
-                }
-                UpdateLook(mouse, gamepad);
+                movement.x = Axis(keyboard.dKey.isPressed || keyboard.rightArrowKey.isPressed,
+                    keyboard.aKey.isPressed || keyboard.leftArrowKey.isPressed);
+                movement.y = Axis(keyboard.wKey.isPressed || keyboard.upArrowKey.isPressed,
+                    keyboard.sKey.isPressed || keyboard.downArrowKey.isPressed);
+                sprint = keyboard.leftShiftKey.isPressed || keyboard.rightShiftKey.isPressed;
+                crouchRequested = keyboard.leftCtrlKey.isPressed || keyboard.cKey.isPressed;
+                // In surf kun je springen ingedrukt houden om direct na de landing weer af te zetten.
+                jumpRequested = surfEnabled ? keyboard.spaceKey.isPressed : keyboard.spaceKey.wasPressedThisFrame;
+                if (keyboard.vKey.wasPressedThisFrame)
+                    ToggleView();
+                if (keyboard.rKey.wasPressedThisFrame)
+                    Warp(spawnPosition, spawnRotation);
+            }
+            if (gamepad != null)
+            {
+                movement += gamepad.leftStick.ReadValue();
+                sprint |= gamepad.leftStickButton.isPressed;
+                crouchRequested |= gamepad.rightStickButton.isPressed;
+                jumpRequested |= surfEnabled ? gamepad.buttonSouth.isPressed : gamepad.buttonSouth.wasPressedThisFrame;
+                if (gamepad.rightShoulder.wasPressedThisFrame)
+                    ToggleView();
             }
 
-            // Zonder muisbesturing blijft zwaartekracht werken. Surf behoudt de opgebouwde snelheid.
-            if (!inputAllowed && !surfEnabled)
-                horizontalVelocity = Vector3.zero;
+            UpdateLook(mouse, gamepad);
             SimulateMovement(movement, sprint, crouchRequested, jumpRequested, Time.deltaTime);
         }
 
@@ -401,27 +402,29 @@ namespace Eindwerk.PlayerMechanics
         {
             movement = Vector2.ClampMagnitude(movement, 1f);
             crouching = crouchRequested || (crouching && !CanStand());
-            // Kleine stappen voorkomen gemiste botsingen bij hoge snelheid.
+            // Begrens de tijd per frame zodat een hapering geen grote sprong in de fysica veroorzaakt.
             float remaining = Mathf.Min(deltaTime, 0.1f);
             UpdateCapsuleHeight(remaining);
             Vector3 velocity = Velocity;
-            Vector3 wish = Quaternion.Euler(0f, yaw, 0f) * new Vector3(movement.x, 0f, movement.y);
+            Vector3 cameraRelativeInput = Quaternion.Euler(0f, yaw, 0f) * new Vector3(movement.x, 0f, movement.y);
             // Shift verhoogt de doelsnelheid. Bestaande snelheid wordt niet direct aangepast.
             float sprintFactor = sprintRequested ? Mathf.Max(1f, sprintSpeed / Mathf.Max(0.1f, walkSpeed)) : 1f;
             float wishSpeed = surfWishSpeed * movement.magnitude * (crouching ? 0.34f : sprintFactor);
-            Vector3 wishDirection = wish.sqrMagnitude > 0f ? wish.normalized : Vector3.zero;
-            float groundDot = Mathf.Cos(surfWalkableAngle * Mathf.Deg2Rad);
+            Vector3 wishDirection = cameraRelativeInput.sqrMagnitude > 0f ? cameraRelativeInput.normalized : Vector3.zero;
+            float walkableNormalY = Mathf.Cos(surfWalkableAngle * Mathf.Deg2Rad);
             transform.rotation = Quaternion.Euler(0f, yaw, 0f);
             surfContact = false;
             int iterations = 0;
             while (remaining > 0.00001f && iterations++ < 64)
             {
+                // Bij hoge snelheid verkleinen we de stap verder om een dunne ramp niet te missen.
                 float step = Mathf.Min(remaining, Mathf.Min(1f / 128f, 0.20f / Mathf.Max(1f, velocity.magnitude)));
                 remaining -= step;
                 movementTime += step;
+                // De normaal wijst uit het oppervlak. Een kleinere y-waarde betekent een steilere helling.
                 bool hasSurface = ProbeSurfSurface(out Vector3 surfaceNormal);
-                surfGrounded = hasSurface && surfaceNormal.y >= groundDot && velocity.y <= 0.1f;
-                bool onRamp = hasSurface && surfaceNormal.y > 0.01f && surfaceNormal.y < groundDot
+                surfGrounded = hasSurface && surfaceNormal.y >= walkableNormalY && velocity.y <= 0.1f;
+                bool onRamp = hasSurface && surfaceNormal.y > 0.01f && surfaceNormal.y < walkableNormalY
                     && Vector3.Dot(velocity, surfaceNormal) <= 0.25f;
                 surfContact |= onRamp;
                 if (surfGrounded)
@@ -435,11 +438,11 @@ namespace Eindwerk.PlayerMechanics
                     else
                     {
                         float speed = new Vector2(velocity.x, velocity.z).magnitude;
-                        float reduced = Mathf.Max(0f, speed - Mathf.Max(2.54f, speed) * surfGroundFriction * step);
+                        float speedAfterFriction = Mathf.Max(0f, speed - Mathf.Max(2.54f, speed) * surfGroundFriction * step);
                         if (speed > 0f)
                         {
-                            velocity.x *= reduced / speed;
-                            velocity.z *= reduced / speed;
+                            velocity.x *= speedAfterFriction / speed;
+                            velocity.z *= speedAfterFriction / speed;
                         }
                         Accelerate(ref velocity, wishDirection, wishSpeed, wishSpeed, 10f, step);
                     }
@@ -450,6 +453,7 @@ namespace Eindwerk.PlayerMechanics
                     // Daardoor blijft de totale opgebouwde snelheid behouden bij het bijsturen.
                     Accelerate(ref velocity, wishDirection, Mathf.Min(wishSpeed, surfAirWishSpeedCap),
                         wishSpeed, surfAirAcceleration, step);
+                    // Verdeel zwaartekracht over beide kanten van de verplaatsing.
                     velocity.y -= surfGravity * step * 0.5f;
                     if (onRamp)
                         ClipIntoPlane(ref velocity, surfaceNormal);
@@ -474,7 +478,6 @@ namespace Eindwerk.PlayerMechanics
             horizontalVelocity = new Vector3(velocity.x, 0f, velocity.z);
             verticalVelocity = velocity.y;
             CurrentSpeed = horizontalVelocity.magnitude;
-            // De surfmap regelt zelf het checkpoint en de valgrens.
         }
 
         /// <summary>Voegt alleen snelheid toe zolang de gekozen richting nog onder haar grens zit.</summary>
@@ -488,9 +491,9 @@ namespace Eindwerk.PlayerMechanics
 
         private static void ClipIntoPlane(ref Vector3 velocity, Vector3 normal)
         {
-            float intoSurface = Vector3.Dot(velocity, normal);
-            if (intoSurface < 0f)
-                velocity -= normal * intoSurface;
+            float speedAlongNormal = Vector3.Dot(velocity, normal);
+            if (speedAlongNormal < 0f)
+                velocity -= normal * speedAlongNormal;
         }
 
         private bool ProbeSurfSurface(out Vector3 normal)

@@ -13,6 +13,8 @@ namespace Eindwerk.PlayerMechanics
         [SerializeField] private Vector3[] goalSizes = Array.Empty<Vector3>();
         [SerializeField] private float[] killHeights = Array.Empty<float>();
 
+        // Het netwerk kan de lokale speler pas na het openen van de scene aanmaken.
+        private const float PlayerSearchInterval = 0.15f;
         private CapsulePlayerController player;
         private Vector3 previousPosition;
         private float nextPlayerSearch;
@@ -43,14 +45,23 @@ namespace Eindwerk.PlayerMechanics
             }
         }
 
-        private void FindLocalPlayer()
+        private void RefreshLocalPlayer()
         {
             CapsulePlayerController candidate = null;
-            foreach (CapsulePlayerController motor in FindObjectsByType<CapsulePlayerController>())
-                if (motor.HasLocalControl) { candidate = motor; break; }
-            if (candidate == player) return;
+            foreach (CapsulePlayerController controller in FindObjectsByType<CapsulePlayerController>())
+            {
+                if (!controller.HasLocalControl)
+                    continue;
+                candidate = controller;
+                break;
+            }
+
+            if (candidate == player)
+                return;
+
             player = candidate;
-            if (player == null) return;
+            if (player == null)
+                return;
 
             stage = 0;
             finished = false;
@@ -64,10 +75,11 @@ namespace Eindwerk.PlayerMechanics
         {
             if (Time.unscaledTime >= nextPlayerSearch)
             {
-                nextPlayerSearch = Time.unscaledTime + 0.15f;
-                FindLocalPlayer();
+                nextPlayerSearch = Time.unscaledTime + PlayerSearchInterval;
+                RefreshLocalPlayer();
             }
-            if (player == null || !player.HasLocalControl || !player.gameObject.activeInHierarchy) return;
+            if (!HasLocalPlayer || !player.gameObject.activeInHierarchy)
+                return;
 
             // R verplaatst de speler direct. Tel die verplaatsing niet als een gepasseerd checkpoint.
             if (player.CursorCaptured && Keyboard.current != null && Keyboard.current.rKey.wasPressedThisFrame)
@@ -82,16 +94,12 @@ namespace Eindwerk.PlayerMechanics
                 return;
             }
 
-            Bounds goal = new Bounds(goalCenters[stage], goalSizes[stage]);
-            Vector3 segment = position - previousPosition;
-            bool crossed = goal.Contains(position);
-            if (!crossed && segment.sqrMagnitude > 0.0001f)
-                crossed = goal.IntersectRay(new Ray(previousPosition, segment.normalized), out float distance)
-                    && distance <= segment.magnitude;
-            if (!finished && crossed)
+            if (!finished && CrossedGoal(position))
             {
-                if (stage + 1 == StageCount)
+                if (stage == StageCount - 1)
+                {
                     finished = true;
+                }
                 else
                 {
                     stage++;
@@ -99,13 +107,31 @@ namespace Eindwerk.PlayerMechanics
                     return;
                 }
             }
+
             previousPosition = position;
+        }
+
+        private bool CrossedGoal(Vector3 position)
+        {
+            Bounds goal = new Bounds(goalCenters[stage], goalSizes[stage]);
+            if (goal.Contains(position))
+                return true;
+
+            // Op hoge snelheid kan de speler tussen twee frames door de hele doelzone gaan.
+            Vector3 movement = position - previousPosition;
+            if (movement.sqrMagnitude <= 0.0001f)
+                return false;
+
+            var path = new Ray(previousPosition, movement.normalized);
+            return goal.IntersectRay(path, out float distance) && distance <= movement.magnitude;
         }
 
         /// <summary>Zet de speler zonder snelheid terug bij het huidige checkpoint.</summary>
         public void RetryStage()
         {
-            if (player == null) return;
+            if (player == null)
+                return;
+
             Transform checkpoint = stageStarts[stage];
             player.SetSpawnPoint(checkpoint.position, checkpoint.rotation);
             player.Warp(checkpoint.position, checkpoint.rotation);

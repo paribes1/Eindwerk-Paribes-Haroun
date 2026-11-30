@@ -18,9 +18,20 @@ namespace Eindwerk.Multiplayer
     public sealed class MultiplayerSession : MonoBehaviour
     {
         private const string ProtocolToken = "EindwerkPlayerMechanics-v1";
-        public enum ConnectionMode { Lan, ClientServer }
-        [SerializeField] private ConnectionMode connectionMode;
         private static readonly string[] ModeLabels = { "LAN", "Client-server" };
+
+        public enum ConnectionMode
+        {
+            Lan,
+            ClientServer
+        }
+
+        private enum SessionRole
+        {
+            Host,
+            Client,
+            Server
+        }
 
         [Header("Scene references")]
         [SerializeField] private NetworkManager networkManager;
@@ -29,7 +40,8 @@ namespace Eindwerk.Multiplayer
         [SerializeField] private Camera spectatorCamera;
         [SerializeField] private Transform[] spawnPoints = Array.Empty<Transform>();
 
-        [Header("LAN settings")]
+        [Header("Netwerkinstellingen")]
+        [SerializeField] private ConnectionMode connectionMode;
         [SerializeField] private string address = "127.0.0.1";
         [SerializeField] private ushort port = 7777;
         [SerializeField, Range(1, 32)] private int maximumPlayers = 8;
@@ -55,6 +67,10 @@ namespace Eindwerk.Multiplayer
         /// <summary>Het maximale aantal spelers in een sessie.</summary>
         public int MaximumPlayers => maximumPlayers;
         public ConnectionMode Mode => connectionMode;
+
+        // Tijdens het verbinden en afsluiten moet het menu bij de huidige sessie blijven.
+        private bool SessionInProgress => networkManager != null
+            && (networkManager.IsListening || connecting || networkManager.ShutdownInProgress);
 
         /// <summary>Kiest de opstelling voordat de verbinding start.</summary>
         public void SetConnectionMode(ConnectionMode mode)
@@ -123,17 +139,15 @@ namespace Eindwerk.Multiplayer
         }
 
         /// <summary>Start een server met een lokale speler.</summary>
-        public bool StartHost() => StartSession(SessionMode.Host);
+        public bool StartHost() => StartSession(SessionRole.Host);
         /// <summary>Verbindt een lokale speler met het ingestelde hostadres.</summary>
-        public bool StartClient() => StartSession(SessionMode.Client);
+        public bool StartClient() => StartSession(SessionRole.Client);
         /// <summary>Start alleen een server, zonder lokale speler.</summary>
-        public bool StartServer() => StartSession(SessionMode.Server);
+        public bool StartServer() => StartSession(SessionRole.Server);
 
-        private enum SessionMode { Host, Client, Server }
-
-        private bool StartSession(SessionMode mode)
+        private bool StartSession(SessionRole role)
         {
-            if (connectionMode == ConnectionMode.ClientServer && mode == SessionMode.Host)
+            if (connectionMode == ConnectionMode.ClientServer && role == SessionRole.Host)
             {
                 status = "Kies Server starten of Client verbinden bij client-server.";
                 return false;
@@ -143,14 +157,14 @@ namespace Eindwerk.Multiplayer
                 status = "Kan niet starten: de netwerkreferenties zijn niet ingesteld.";
                 return false;
             }
-            if (networkManager.IsListening || networkManager.ShutdownInProgress || connecting)
+            if (SessionInProgress)
                 return false;
             if (!ushort.TryParse(portText, out ushort parsedPort) || parsedPort == 0)
             {
                 status = "Vul een poort tussen 1 en 65535 in.";
                 return false;
             }
-            if (mode == SessionMode.Client &&
+            if (role == SessionRole.Client &&
                 (!IPAddress.TryParse(address.Trim(), out IPAddress ip) || ip.AddressFamily != AddressFamily.InterNetwork))
             {
                 status = "Vul het IPv4-adres van de host in, bijvoorbeeld 192.168.1.10.";
@@ -160,24 +174,19 @@ namespace Eindwerk.Multiplayer
             port = parsedPort;
             address = address.Trim();
             requestedStop = false;
-            connecting = mode == SessionMode.Client;
+            connecting = role == SessionRole.Client;
             connectStartedAt = Time.unscaledTime;
             spawnSlots.Clear();
-            networkManager.NetworkConfig.PlayerPrefab = playerPrefab;
-            networkManager.NetworkConfig.NetworkTransport = transport;
-            networkManager.NetworkConfig.ConnectionApproval = true;
-            networkManager.NetworkConfig.ConnectionData = Encoding.UTF8.GetBytes(ProtocolToken);
-            networkManager.NetworkConfig.ProtocolVersion = 1;
-            // Elke instantie opent Map zelf voordat ze verbindt; het netwerk wisselt geen scenes.
-            networkManager.NetworkConfig.EnableSceneManagement = false;
-            networkManager.NetworkConfig.TickRate = 30;
-            transport.SetConnectionData(mode == SessionMode.Client ? address : "127.0.0.1", port, "0.0.0.0");
+            ConfigureNetwork(role);
 
             try
             {
-                bool started = mode == SessionMode.Host ? networkManager.StartHost()
-                    : mode == SessionMode.Server ? networkManager.StartServer()
-                    : networkManager.StartClient();
+                bool started = role switch
+                {
+                    SessionRole.Host => networkManager.StartHost(),
+                    SessionRole.Server => networkManager.StartServer(),
+                    _ => networkManager.StartClient()
+                };
                 if (!started)
                 {
                     connecting = false;
@@ -186,9 +195,12 @@ namespace Eindwerk.Multiplayer
                     return false;
                 }
 
-                status = mode == SessionMode.Host ? $"Host actief op UDP-poort {port}."
-                    : mode == SessionMode.Server ? $"Server actief op UDP-poort {port}, zonder lokale speler."
-                    : $"Verbinden met {address}:{port}...";
+                status = role switch
+                {
+                    SessionRole.Host => $"Host actief op UDP-poort {port}.",
+                    SessionRole.Server => $"Server actief op UDP-poort {port}, zonder lokale speler.",
+                    _ => $"Verbinden met {address}:{port}..."
+                };
                 return true;
             }
             catch (Exception exception)
@@ -201,6 +213,23 @@ namespace Eindwerk.Multiplayer
             }
         }
 
+        private void ConfigureNetwork(SessionRole role)
+        {
+            var config = networkManager.NetworkConfig;
+            config.PlayerPrefab = playerPrefab;
+            config.NetworkTransport = transport;
+            config.ConnectionApproval = true;
+            config.ConnectionData = Encoding.UTF8.GetBytes(ProtocolToken);
+            config.ProtocolVersion = 1;
+            // Elke speler opent Map zelf. Netcode hoeft daarom geen scene te laden.
+            config.EnableSceneManagement = false;
+            config.TickRate = 30;
+
+            // De server luistert op alle interfaces zodat ook andere pc's op het LAN kunnen verbinden.
+            string serverAddress = role == SessionRole.Client ? address : "127.0.0.1";
+            transport.SetConnectionData(serverAddress, port, "0.0.0.0");
+        }
+
         /// <summary>Stopt de verbinding en toont de overzichtscamera en muis weer.</summary>
         public void StopSession()
         {
@@ -211,8 +240,7 @@ namespace Eindwerk.Multiplayer
                 networkManager.Shutdown();
             spawnSlots.Clear();
             SetSpectatorCamera(true);
-            Cursor.lockState = CursorLockMode.None;
-            Cursor.visible = true;
+            ReleaseCursor();
         }
 
         private void Update()
@@ -229,8 +257,7 @@ namespace Eindwerk.Multiplayer
                 connecting = false;
                 status = $"Geen verbinding binnen {connectTimeout:0} seconden. Controleer host, IPv4-adres, poort en firewall.";
                 networkManager.Shutdown();
-                Cursor.lockState = CursorLockMode.None;
-                Cursor.visible = true;
+                ReleaseCursor();
             }
         }
 
@@ -247,6 +274,7 @@ namespace Eindwerk.Multiplayer
                 return;
             }
 
+            // Een client houdt dezelfde startplaats zolang de verbinding actief is.
             if (!spawnSlots.TryGetValue(request.ClientNetworkId, out int slot))
             {
                 slot = FindFreeSpawnSlot();
@@ -284,7 +312,10 @@ namespace Eindwerk.Multiplayer
                 rotation = spawnPoints[slot].rotation;
                 return;
             }
-            position = new Vector3((slot % 4 - 1.5f) * 3f, 0.1f, -4f - slot / 4 * 3f);
+            // Zonder handmatig ingestelde spawnpunten staan spelers in rijen van vier.
+            int column = slot % 4;
+            int row = slot / 4;
+            position = new Vector3((column - 1.5f) * 3f, 0.1f, -4f - row * 3f);
             rotation = Quaternion.identity;
         }
 
@@ -310,8 +341,7 @@ namespace Eindwerk.Multiplayer
                     ? "Verbinding verbroken of host niet bereikbaar. Je kunt opnieuw verbinden."
                     : $"Verbinding geweigerd of verbroken: {reason}";
             }
-            Cursor.lockState = CursorLockMode.None;
-            Cursor.visible = true;
+            ReleaseCursor();
         }
 
         private void OnTransportFailure()
@@ -325,6 +355,11 @@ namespace Eindwerk.Multiplayer
             connecting = false;
             spawnSlots.Clear();
             SetSpectatorCamera(true);
+            ReleaseCursor();
+        }
+
+        private static void ReleaseCursor()
+        {
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
         }
@@ -372,35 +407,43 @@ namespace Eindwerk.Multiplayer
         private void StartFromCommandLine()
         {
             string[] arguments = Environment.GetCommandLineArgs();
-            string mode = null;
-            string layout = null;
+            string startupRole = null;
+            string connectionLayout = null;
             for (int i = 1; i + 1 < arguments.Length; i++)
             {
                 switch (arguments[i])
                 {
-                    case "-connectionMode": layout = arguments[++i].ToLowerInvariant(); break;
-                    case "-networkMode": mode = arguments[++i].ToLowerInvariant(); break;
-                    case "-networkAddress": address = arguments[++i]; break;
-                    case "-networkPort": portText = arguments[++i]; break;
+                    case "-connectionMode":
+                        connectionLayout = arguments[++i].ToLowerInvariant();
+                        break;
+                    case "-networkMode":
+                        startupRole = arguments[++i].ToLowerInvariant();
+                        break;
+                    case "-networkAddress":
+                        address = arguments[++i];
+                        break;
+                    case "-networkPort":
+                        portText = arguments[++i];
+                        break;
                 }
             }
-            if (layout != null)
+            if (connectionLayout != null)
             {
-                if (layout != "lan" && layout != "client-server")
+                if (connectionLayout != "lan" && connectionLayout != "client-server")
                 {
                     status = "Onbekende verbindingskeuze. Gebruik lan of client-server.";
                     return;
                 }
-                SetConnectionMode(layout == "lan" ? ConnectionMode.Lan : ConnectionMode.ClientServer);
+                SetConnectionMode(connectionLayout == "lan" ? ConnectionMode.Lan : ConnectionMode.ClientServer);
             }
-            if (connectionMode == ConnectionMode.ClientServer && mode == "host")
+            if (connectionMode == ConnectionMode.ClientServer && startupRole == "host")
             {
                 status = "Gebruik server of client bij een client-serveropstelling.";
                 return;
             }
-            if (mode == "host") StartHost();
-            else if (mode == "client") StartClient();
-            else if (mode == "server") StartServer();
+            if (startupRole == "host") StartHost();
+            else if (startupRole == "client") StartClient();
+            else if (startupRole == "server") StartServer();
         }
 
         private void OnGUI()
@@ -415,7 +458,6 @@ namespace Eindwerk.Multiplayer
             }
 
             bool locked = Cursor.lockState == CursorLockMode.Locked;
-            bool active = networkManager != null && (networkManager.IsListening || connecting || networkManager.ShutdownInProgress);
             GUILayout.BeginArea(GetPanelRect(), GUI.skin.box);
             GUILayout.Label("MULTIPLAYER MECHANICS", titleStyle);
             GUILayout.Label(status, bodyStyle);
@@ -428,39 +470,11 @@ namespace Eindwerk.Multiplayer
 
             menuScrollPosition = GUILayout.BeginScrollView(menuScrollPosition);
             GUILayout.Space(7f);
-            if (!active)
-            {
-                connectionMode = (ConnectionMode)GUILayout.Toolbar((int)connectionMode, ModeLabels);
-                bool separateServer = connectionMode == ConnectionMode.ClientServer;
-                GUILayout.Label(separateServer
-                    ? "Een aparte server beheert de sessie. Spelers verbinden als client."
-                    : "Een speler host de sessie en speelt zelf mee op het lokale netwerk.", smallStyle);
-                GUILayout.Label("Host IPv4-adres", smallStyle);
-                address = GUILayout.TextField(address, 64);
-                GUILayout.Label("UDP-poort", smallStyle);
-                portText = GUILayout.TextField(portText, 5);
-                GUILayout.BeginHorizontal();
-                if (separateServer)
-                {
-                    if (GUILayout.Button("Server starten", GUILayout.Height(32))) StartServer();
-                }
-                else if (GUILayout.Button("Host starten", GUILayout.Height(32))) StartHost();
-                if (GUILayout.Button("Client verbinden", GUILayout.Height(32))) StartClient();
-                GUILayout.EndHorizontal();
-                GUILayout.Label($"Maximaal {maximumPlayers} spelers. Zelfde pc: 127.0.0.1.", smallStyle);
-                GUILayout.Label($"Adressen van deze pc: {localAddresses}", smallStyle);
-                GUILayout.Label("Open Map in elke instantie. Gebruik bij een tweede pc het IPv4-adres van de host en dezelfde poort.", smallStyle);
-            }
+            if (SessionInProgress)
+                DrawActiveSessionMenu();
             else
-            {
-                int count = networkManager != null && networkManager.IsServer
-                    ? networkManager.ConnectedClientsIds.Count
-                    : FindObjectsByType<NetworkPlayer>().Length;
-                GUILayout.Label($"Spelers: {count} / {maximumPlayers}   |   UDP {port}", bodyStyle);
-                GUILayout.Label("Klik buiten dit paneel om de speler weer te besturen. Escape geeft de muis vrij.", smallStyle);
-                if (GUILayout.Button(connecting ? "Verbinden annuleren" : "Sessie stoppen", GUILayout.Height(32)))
-                    StopSession();
-            }
+                DrawConnectionMenu();
+
             GUILayout.Space(8f);
             GUILayout.Label("Instellingen", titleStyle);
             MechanicsHud.DrawMouseSensitivity();
@@ -468,12 +482,50 @@ namespace Eindwerk.Multiplayer
             GUILayout.EndArea();
         }
 
+        private void DrawConnectionMenu()
+        {
+            connectionMode = (ConnectionMode)GUILayout.Toolbar((int)connectionMode, ModeLabels);
+            bool separateServer = connectionMode == ConnectionMode.ClientServer;
+            GUILayout.Label(separateServer
+                ? "Een aparte server beheert de sessie. Spelers verbinden als client."
+                : "Een speler host de sessie en speelt zelf mee op het lokale netwerk.", smallStyle);
+            GUILayout.Label("Host IPv4-adres", smallStyle);
+            address = GUILayout.TextField(address, 64);
+            GUILayout.Label("UDP-poort", smallStyle);
+            portText = GUILayout.TextField(portText, 5);
+            GUILayout.BeginHorizontal();
+            string startButton = separateServer ? "Server starten" : "Host starten";
+            if (GUILayout.Button(startButton, GUILayout.Height(32)))
+            {
+                if (separateServer)
+                    StartServer();
+                else
+                    StartHost();
+            }
+            if (GUILayout.Button("Client verbinden", GUILayout.Height(32)))
+                StartClient();
+            GUILayout.EndHorizontal();
+            GUILayout.Label($"Maximaal {maximumPlayers} spelers. Zelfde pc: 127.0.0.1.", smallStyle);
+            GUILayout.Label($"Adressen van deze pc: {localAddresses}", smallStyle);
+            GUILayout.Label("Open Map in elke instantie. Gebruik bij een tweede pc het IPv4-adres van de host en dezelfde poort.", smallStyle);
+        }
+
+        private void DrawActiveSessionMenu()
+        {
+            int count = networkManager != null && networkManager.IsServer
+                ? networkManager.ConnectedClientsIds.Count
+                : FindObjectsByType<NetworkPlayer>().Length;
+            GUILayout.Label($"Spelers: {count} / {maximumPlayers}   |   UDP {port}", bodyStyle);
+            GUILayout.Label("Klik buiten dit paneel om de speler weer te besturen. Escape geeft de muis vrij.", smallStyle);
+            if (GUILayout.Button(connecting ? "Verbinden annuleren" : "Sessie stoppen", GUILayout.Height(32)))
+                StopSession();
+        }
+
         private Rect GetPanelRect()
         {
             bool locked = Cursor.lockState == CursorLockMode.Locked;
-            bool active = networkManager != null &&
-                (networkManager.IsListening || connecting || networkManager.ShutdownInProgress);
-            float height = Mathf.Min(Screen.height - 24f, locked ? 125f : active ? 260f : 440f);
+            float menuHeight = locked ? 125f : SessionInProgress ? 260f : 440f;
+            float height = Mathf.Min(Screen.height - 24f, menuHeight);
             return new Rect(12f, 12f, Mathf.Max(100f, Mathf.Min(440f, Screen.width - 24f)), height);
         }
     }
