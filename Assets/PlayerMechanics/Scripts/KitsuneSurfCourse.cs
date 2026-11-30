@@ -5,9 +5,12 @@ using UnityEngine.InputSystem;
 namespace Eindwerk.PlayerMechanics
 {
     /// <summary>Bewaart het checkpoint en zet de lokale speler terug na R of een val.</summary>
+    // Laat deze Update na de spelerbesturing draaien zodat de controle de nieuwe positie gebruikt.
     [DefaultExecutionOrder(200)]
     public sealed class KitsuneSurfCourse : MonoBehaviour
     {
+        // De editor vult deze lijsten bij het bouwen van de map.
+        // Hetzelfde nummer in de vier lijsten hoort bij hetzelfde level: startplek, doelpositie, doelgrootte en valgrens.
         [SerializeField] private Transform[] stageStarts = Array.Empty<Transform>();
         [SerializeField] private Vector3[] goalCenters = Array.Empty<Vector3>();
         [SerializeField] private Vector3[] goalSizes = Array.Empty<Vector3>();
@@ -22,6 +25,7 @@ namespace Eindwerk.PlayerMechanics
         private bool finished;
 
         public int StageCount => stageStarts.Length;
+        // In de lijsten begint de telling bij 0. Voor de speler begint het parcours bij level 1.
         public int ActiveStage => stage;
         public bool Finished => finished;
         public bool HasLocalPlayer => player != null && player.HasLocalControl;
@@ -37,6 +41,7 @@ namespace Eindwerk.PlayerMechanics
 
         private void Start()
         {
+            // Elk level heeft alle gegevens nodig. Zet het parcours uit als een lijst te kort of te lang is.
             if (StageCount == 0 || goalCenters.Length != StageCount || goalSizes.Length != StageCount
                 || killHeights.Length != StageCount)
             {
@@ -63,6 +68,7 @@ namespace Eindwerk.PlayerMechanics
             if (player == null)
                 return;
 
+            // Een nieuw lokaal personage begint aan het eerste level, ook na opnieuw verbinden.
             stage = 0;
             finished = false;
             player.ConfigureSurf();
@@ -87,6 +93,7 @@ namespace Eindwerk.PlayerMechanics
                 RetryStage();
                 return;
             }
+            // Onder de valgrens kun je de ramp niet meer bereiken. Zet de speler dan terug op de startplek van dit level.
             Vector3 position = player.transform.position;
             if (position.y < killHeights[stage])
             {
@@ -113,6 +120,7 @@ namespace Eindwerk.PlayerMechanics
 
         private bool CrossedGoal(Vector3 position)
         {
+            // De doelzone is een onzichtbare doos rond het doelplatform.
             Bounds goal = new Bounds(goalCenters[stage], goalSizes[stage]);
             if (goal.Contains(position))
                 return true;
@@ -122,6 +130,7 @@ namespace Eindwerk.PlayerMechanics
             if (movement.sqrMagnitude <= 0.0001f)
                 return false;
 
+            // Volg de lijn tussen de vorige en huidige positie. Een snijpunt voorbij de huidige positie telt niet mee.
             var path = new Ray(previousPosition, movement.normalized);
             return goal.IntersectRay(path, out float distance) && distance <= movement.magnitude;
         }
@@ -135,6 +144,7 @@ namespace Eindwerk.PlayerMechanics
             Transform checkpoint = stageStarts[stage];
             player.SetSpawnPoint(checkpoint.position, checkpoint.rotation);
             player.Warp(checkpoint.position, checkpoint.rotation);
+            // Start de volgende controle aan het checkpoint. De verplaatsing terug naar de start mag niet als finish tellen.
             previousPosition = checkpoint.position;
         }
     }

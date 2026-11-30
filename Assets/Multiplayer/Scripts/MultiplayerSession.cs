@@ -20,6 +20,8 @@ namespace Eindwerk.Multiplayer
         private const string ProtocolToken = "EindwerkPlayerMechanics-v1";
         private static readonly string[] ModeLabels = { "LAN", "Client-server" };
 
+        // Een LAN-host speelt zelf mee en beheert de sessie. Een aparte server beheert de sessie zonder zelf te spelen.
+        // Een client voert het IP-adres en de poort van de host of server in om te verbinden.
         public enum ConnectionMode
         {
             Lan,
@@ -33,6 +35,8 @@ namespace Eindwerk.Multiplayer
             Server
         }
 
+        // Via de Inspector worden onderdelen uit de scene gekoppeld.
+        // Netcode beheert de spelers. UnityTransport verstuurt de gegevens tussen toestellen.
         [Header("Scene references")]
         [SerializeField] private NetworkManager networkManager;
         [SerializeField] private UnityTransport transport;
@@ -47,6 +51,7 @@ namespace Eindwerk.Multiplayer
         [SerializeField, Range(1, 32)] private int maximumPlayers = 8;
         [SerializeField, Min(3f)] private float connectTimeout = 12f;
 
+        // Netcode geeft elke verbinding een nummer. Dit overzicht onthoudt welke startplek bij dat nummer hoort.
         private readonly Dictionary<ulong, int> spawnSlots = new Dictionary<ulong, int>();
         private string portText = "7777";
         private string status = "Kies LAN of Client-server en start of verbind met een sessie.";
@@ -121,6 +126,8 @@ namespace Eindwerk.Multiplayer
             StartFromCommandLine();
         }
 
+        // Netcode roept deze methodes op bij gebeurtenissen zoals verbinden of vertrekken.
+        // We registreren ze één keer, ook als je in hetzelfde menu meerdere sessies start.
         private bool BindCallbacks()
         {
             if (networkManager == null || transport == null || playerPrefab == null)
@@ -218,6 +225,7 @@ namespace Eindwerk.Multiplayer
             var config = networkManager.NetworkConfig;
             config.PlayerPrefab = playerPrefab;
             config.NetworkTransport = transport;
+            // De server controleert eerst de spelversie en de beschikbare plaatsen voordat een speler wordt aangemaakt.
             config.ConnectionApproval = true;
             config.ConnectionData = Encoding.UTF8.GetBytes(ProtocolToken);
             config.ProtocolVersion = 1;
@@ -247,11 +255,13 @@ namespace Eindwerk.Multiplayer
         {
             if (networkManager == null)
                 return;
+            // Zolang dit toestel nog geen eigen personage heeft, kijk je door de overzichtscamera van de lobby.
             bool hasLocalPlayer = networkManager.IsClient && networkManager.IsConnectedClient
                 && networkManager.LocalClient != null && networkManager.LocalClient.PlayerObject != null
                 && networkManager.LocalClient.PlayerObject.IsSpawned;
             SetSpectatorCamera(!hasLocalPlayer);
 
+            // De wachttijd gebruikt echte seconden en loopt dus door als de speltijd stilstaat.
             if (connecting && Time.unscaledTime - connectStartedAt > connectTimeout)
             {
                 connecting = false;
@@ -265,6 +275,7 @@ namespace Eindwerk.Multiplayer
         private void ApproveConnection(NetworkManager.ConnectionApprovalRequest request,
             NetworkManager.ConnectionApprovalResponse response)
         {
+            // Netcode gebruikt dit antwoord om te bepalen of deze verbinding wel of geen personage krijgt.
             response.Pending = false;
             response.CreatePlayerObject = false;
             if (request.Payload == null || Encoding.UTF8.GetString(request.Payload) != ProtocolToken)
@@ -330,6 +341,7 @@ namespace Eindwerk.Multiplayer
 
         private void OnClientDisconnected(ulong clientId)
         {
+            // Na het vertrek komt de startplek vrij. Alleen het toestel dat zelf zijn verbinding verliest past zijn eigen menu aan.
             spawnSlots.Remove(clientId);
             if (clientId != networkManager.LocalClientId || networkManager.IsServer)
                 return;
@@ -404,6 +416,7 @@ namespace Eindwerk.Multiplayer
             }
         }
 
+        // Een launcher kan vooraf een rol, adres en poort meegeven. Zonder startargumenten kiest de speler zelf in het menu.
         private void StartFromCommandLine()
         {
             string[] arguments = Environment.GetCommandLineArgs();
@@ -510,6 +523,7 @@ namespace Eindwerk.Multiplayer
             GUILayout.Label("Open Map in elke instantie. Gebruik bij een tweede pc het IPv4-adres van de host en dezelfde poort.", smallStyle);
         }
 
+        // De server kent alle verbindingen. Een client telt de personages die hij in de scene heeft ontvangen.
         private void DrawActiveSessionMenu()
         {
             int count = networkManager != null && networkManager.IsServer
